@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS upload_parts (owner TEXT NOT NULL, ticket TEXT NOT NULL, part INTEGER NOT NULL, payload TEXT NOT NULL, bytes INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(owner,ticket,part));

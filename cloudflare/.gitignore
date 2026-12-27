@@ -1,0 +1,14 @@
+.venv*
+.wrangler/
+python_modules/
+node_modules/
+__pycache__/
+*.pyc
+*.db*
+*.sqlite*
+.env*
+.dev.vars*
+*.sql
+!schema.sql
+!uploads.sql
+*.log
