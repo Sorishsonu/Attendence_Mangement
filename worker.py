@@ -1,4 +1,11 @@
-from app import app
-from workers import wsgi
+from workers import WorkerEntrypoint, Response
 
-Default = wsgi.entrypoint(app)
+class Default(WorkerEntrypoint):
+    async def fetch(self, request):
+        result = await self.env.DB.prepare(
+            "SELECT 1 AS connected"
+        ).first()
+
+        return Response(
+            "VDMS D1 Database Connected Successfully"
+        )
