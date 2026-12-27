@@ -5,3 +5,15 @@
 __pycache__/
 *.zip
 backups/
+.env
+.dev.vars
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.db
+*.sqlite
+*.sqlite3
+node_modules/
+.wrangler/
+uploads/

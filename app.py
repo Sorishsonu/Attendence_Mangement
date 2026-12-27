@@ -95,7 +95,7 @@ class H(BaseHTTPRequestHandler):
 
     b+=panel('Password reset requests',table(['Member ID','Name','Requested (IST)'],[tuple(r) for r in c.execute('SELECT m.id,m.name,r.requested FROM reset_requests r JOIN members m ON m.id=r.member ORDER BY r.requested DESC')])+ '<p>Verify the member identity in person before resetting. Share the temporary password privately.</p>'+form('reset_member',field('Member ID','id',extra='required')+field('Temporary password','pw','password','minlength="8" required')+field('Confirm temporary password','confirm','password','required')+'<button>Reset member password</button>'))
    elif tab=='sessions' and admin:
-    b=panel('Configure today’s session',form('session',field('Session number (1–250)','number','number','min="1" max="250" required')+field('Scheduled start','start','time','required')+field('Scheduled end','end','time','required')+field('Topic','topic')+field('Instructor','instructor')+'<button>Activate session</button>'))+panel('Session register',table(['Date','Session','Start','End','Topic','Instructor'],[tuple(r) for r in c.execute('SELECT day,session,start,end,topic,instructor FROM sessions ORDER BY day DESC,session DESC')]))
+    b=panel('Configure training session',form('session',field('Session number (1–250)','number','number','min="1" max="250" required')+field('Date (blank = today)','session_day','date')+field('Scheduled start','start','time','required')+field('Scheduled end','end','time','required')+field('Topic','topic')+field('Instructor','instructor')+'<fieldset><legend>Assigned members (uncheck members who should not attend)</legend>'+''.join(f'<label><input type="checkbox" name="assigned" value="{esc(m["id"])}" checked> {esc(m["name"])} ({esc(m["id"])})</label>' for m in c.execute("SELECT id,name FROM members WHERE role!='admin' AND status='Active' ORDER BY name"))+'</fieldset><button>Save session (adds selected members)</button>'))+panel('Session register',table(['Date','Session','Start','End','Topic','Instructor','Assigned members'],[tuple(r) for r in c.execute('SELECT s.day,s.session,s.start,s.end,s.topic,s.instructor,(SELECT count(*) FROM roster r WHERE r.day=s.day AND r.session=s.session) FROM sessions s ORDER BY s.day DESC,s.session DESC')]))
    elif tab=='reports' and admin:
     b=panel('Export printable Excel report','<p>Includes attendance register, summary, sessions and member database.</p><form method="get" action="/excel">'+field('From date','from','date')+field('To date','to','date')+'<label>Role<select name="role"><option value="all">All members</option><option value="junior">Junior Engineer</option><option value="co-lead">Co-Lead</option><option value="trainee">Trainee Engineer</option></select></label><button>Download Excel (.xlsx)</button></form>')
    elif tab=='account':
@@ -103,12 +103,15 @@ class H(BaseHTTPRequestHandler):
     b+=panel('Profile photograph', ('<img class="avatar" src="/profile-photo" alt="Your profile photo">' if c.execute('SELECT 1 FROM profile_photos WHERE member=?',(u['id'],)).fetchone() else '<p>No profile photo uploaded.</p>')+form('photo',photofield()+'<button>Change profile photo</button>'))
    elif tab=='punch':
     b=panel('Training attendance punch',f'<p>{esc(u["name"])} · {esc(u["id"])}</p>')
-    r=c.execute('SELECT * FROM punches WHERE member=? AND outside IS NULL',(u['id'],)).fetchone(); done=c.execute('SELECT * FROM punches WHERE member=? AND day=? AND session=?',(u['id'],day,sn)).fetchone()
-    detail=f'<p>Session {esc(sn)} · {esc(sess["topic"])} · {esc(sess["start"])}–{esc(sess["end"])}</p>' if sess else '<p>No session configured for today.</p>'
-    if r: detail+=f'<p>Checked in: {esc(datetime.fromisoformat(r["inside"]).strftime("%I:%M:%S %p"))}</p>'+form('out','<button class="out">Punch OUT</button>')
-    elif done: detail+='<p>Session completed.</p>'
-    elif sess and not admin: detail+=form('in','<button class="in">Punch IN</button>')
-    b+=panel('Current session',detail)
+    rows=c.execute('SELECT s.*,p.inside,p.outside FROM sessions s JOIN roster r ON r.day=s.day AND r.session=s.session AND r.member=? LEFT JOIN punches p ON p.day=s.day AND p.session=s.session AND p.member=r.member WHERE s.day=? OR (p.inside IS NOT NULL AND p.outside IS NULL) ORDER BY s.day,s.start,s.session',(u['id'],day)).fetchall()
+    if not rows:b+=panel('Training sessions','No assigned sessions today.')
+    for r in rows:
+     detail=f'<p>{esc(r["day"])} · {esc(r["topic"])} · {esc(r["start"])}–{esc(r["end"])}</p>'
+     hidden=f'<input type="hidden" name="session_id" value="{esc(r["session"])}"><input type="hidden" name="session_day" value="{esc(r["day"])}">'
+     if r['outside']:detail+='<p>Session completed.</p>'
+     elif r['inside']:detail+=form('out',hidden+'<button class="out">Punch OUT</button>')
+     elif not admin:detail+=form('in',hidden+'<button class="in">Punch IN</button>')
+     b+=panel('Session '+esc(r['session']),detail)
    elif tab=='audit' and admin:
     b=panel('Official modification history',table(['Member','Actor','Time','Reason','Changes'],[tuple(r) for r in c.execute('SELECT member,actor,stamp,reason,changes FROM audit ORDER BY id DESC')]))+panel('Correction requests',''.join('<p>'+esc(r['member'])+' · '+esc(r['request'])+' · '+esc(r['status'])+'</p>'+form('v12_resolve',f'<input type="hidden" name="rid" value="{r["id"]}"><button>Mark reviewed</button>') for r in c.execute('SELECT * FROM corrections ORDER BY id DESC')))
    elif tab=='attendance':
@@ -206,21 +209,24 @@ class H(BaseHTTPRequestHandler):
      save_photo(c,u['id'],g('photo')); msg='Profile photo saved'
     except Exception:msg='Select a valid profile photo'
    elif a=='in':
-    d=now(); s=c.execute("SELECT v FROM settings WHERE k='session'").fetchone()[0]
-    if u['role']=='admin' or not c.execute('SELECT 1 FROM sessions WHERE day=? AND session=?',(d.date().isoformat(),s)).fetchone():msg='No available session'
-    elif c.execute('SELECT 1 FROM punches WHERE member=? AND outside IS NULL',(u['id'],)).fetchone():msg='Already checked in'
+    d=now(); day=d.date().isoformat(); sn=g('session_id')
+    if u['role']=='admin' or g('session_day')!=day or not c.execute('SELECT 1 FROM roster JOIN sessions USING(day,session) WHERE day=? AND session=? AND member=?',(day,sn,u['id'])).fetchone():msg='No assigned session available'
+    elif c.execute('SELECT 1 FROM punches WHERE member=? AND outside IS NULL',(u['id'],)).fetchone():msg='Punch OUT of your previous session first'
     else:
-     try:c.execute('INSERT INTO punches(member,day,session,inside) VALUES(?,?,?,?)',(u['id'],d.date().isoformat(),s,d.isoformat())); c.execute('INSERT OR IGNORE INTO roster VALUES(?,?,?)',(d.date().isoformat(),s,u['id'])); msg='Punch IN recorded'
+     try:c.execute('INSERT INTO punches(member,day,session,inside) VALUES(?,?,?,?)',(u['id'],day,sn,d.isoformat())); msg='Punch IN recorded'
      except sqlite3.IntegrityError:msg='Already attended this session today'
    elif a=='out':
-    n=c.execute('UPDATE punches SET outside=? WHERE member=? AND outside IS NULL',(now().isoformat(),u['id'])).rowcount; msg='Punch OUT recorded' if n else 'No open punch'
+    n=c.execute('UPDATE punches SET outside=? WHERE member=? AND day=? AND session=? AND outside IS NULL',(now().isoformat(),u['id'],g('session_day'),g('session_id'))).rowcount; msg='Punch OUT recorded' if n else 'No open punch'
    elif u['role']=='admin' and a=='session':
-    if g('number').isdigit() and 1<=int(g('number'))<=250 and g('start') and g('end') and g('start')<g('end'):
-     sn=f'{int(g("number")):03}'; day=now().date().isoformat()
+    assigned=[m[0] for m in c.execute("SELECT id FROM members WHERE role!='admin' AND status='Active'") if m[0] in p.get('assigned',[])]
+    try: valid_day=not g('session_day') or datetime.strptime(g('session_day'),'%Y-%m-%d').date().isoformat()==g('session_day'); datetime.strptime(g('start'),'%H:%M'); datetime.strptime(g('end'),'%H:%M')
+    except ValueError: valid_day=False
+    if assigned and valid_day and g('number').isdigit() and 1<=int(g('number'))<=250 and g('start') and g('end') and g('start')<g('end'):
+     sn=f'{int(g("number")):03}'; day=g('session_day') or now().date().isoformat()
      c.execute("UPDATE settings SET v=? WHERE k='session'",(sn,))
      c.execute('INSERT INTO sessions VALUES(?,?,?,?,?,?) ON CONFLICT(day,session) DO UPDATE SET start=excluded.start,end=excluded.end,topic=excluded.topic,instructor=excluded.instructor',(day,sn,g('start'),g('end'),g('topic'),g('instructor')))
-     c.execute("INSERT OR IGNORE INTO roster SELECT ?,?,id FROM members WHERE role!='admin'",(day,sn)); msg='Session updated'; nt.notify(c,nt.audience(c),'Training session scheduled or updated','Session '+sn+' | '+g('topic')+' | '+day+' '+g('start')+'–'+g('end')+' IST',now) 
-    else:msg='Invalid session'
+     c.executemany('INSERT OR IGNORE INTO roster VALUES(?,?,?)',[(day,sn,m) for m in assigned]); msg='Session updated'; nt.notify(c,assigned,'Training session scheduled or updated','Session '+sn+' | '+g('topic')+' | '+day+' '+g('start')+'–'+g('end')+' IST',now) 
+    else:msg='Select at least one active member and enter a valid session number, date and times.'
    elif u['role']=='admin' and a=='add':
     if g('id').strip() and g('name').strip() and len(g('pw'))>=8 and g('role') in ('junior','trainee','co-lead'):
      try:add(c,g('id').strip(),g('name').strip(),g('pw'),g('role')); c.execute('UPDATE members SET usn=?,year=? WHERE id=?',(g('usn'),g('year'),g('id').strip())); msg='Member added'
