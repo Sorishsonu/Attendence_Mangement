@@ -9,6 +9,10 @@ from assets import files
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
+# Persistent sign-in: 30 days of inactivity, renewed at most once per day.
+SESSION_SECONDS = 30 * 24 * 60 * 60
+SESSION_RENEW_SECONDS = 24 * 60 * 60
+
 
 def now():
     return datetime.now(IST)
@@ -60,20 +64,48 @@ def form(action, body):
 
 class H(Handler):
 
+    def session_cookie(self, token="", max_age=SESSION_SECONDS):
+        return (
+            f"vd={token}; Max-Age={max_age}; HttpOnly; SameSite=Strict; Path=/"
+            + ("; Secure" if self.secure else "")
+        )
+
     async def user(self, c):
+        self.session_token = None
+        self.session_expires = 0
         k = SimpleCookie()
         k.load(self.headers.get("Cookie", ""))
         t = k.get("vd")
-        return (
-            (
-                await c.execute(
-                    "SELECT members.* FROM members JOIN logins ON members.id=logins.member WHERE token=? AND expires>? AND members.status='Active'",
-                    (t.value, now().timestamp()),
-                )
-            ).fetchone()
-            if t
-            else None
+        if not t:
+            return None
+        member = (
+            await c.execute(
+                "SELECT members.*,logins.expires AS vd_session_expires FROM members JOIN logins ON members.id=logins.member WHERE token=? AND expires>? AND members.status='Active'",
+                (t.value, now().timestamp()),
+            )
+        ).fetchone()
+        if member:
+            self.session_token = t.value
+            self.session_expires = member.pop("vd_session_expires")
+        return member
+
+    async def renew_session(self, c, u):
+        # Only authenticated page visits refresh login. Background push never does.
+        token = getattr(self, "session_token", None)
+        stamp = now().timestamp()
+        if not token or self.session_expires <= stamp:
+            return None
+        if self.session_expires >= stamp + SESSION_SECONDS - SESSION_RENEW_SECONDS:
+            return None
+        # Never recreate a revoked, expired, or suspended member's login.
+        renewed = await c.execute(
+            "UPDATE logins SET expires=? WHERE token=? AND member=? AND expires>? AND expires<? AND EXISTS(SELECT 1 FROM members WHERE id=? AND status='Active')",
+            (stamp + SESSION_SECONDS, token, u["id"], stamp,
+             stamp + SESSION_SECONDS - SESSION_RENEW_SECONDS, u["id"]),
         )
+        if renewed.rowcount:
+            return self.session_cookie(token)
+        return None
 
     async def page(self, c, u, msg="", cookie=None):
         tab = parse_qs(urlsplit(self.path).query).get("tab", ["dashboard"])[0]
@@ -646,6 +678,8 @@ class H(Handler):
             b = b.replace(
                 '<p>New member? <a href="/?tab=register">Create an account</a></p>', ""
             )
+        if u and cookie is None:
+            cookie = await self.renew_session(c, u)
         layout = Template(files["layout.html"])
         return self.send(
             layout.substitute(
@@ -779,12 +813,10 @@ class H(Handler):
                     t = secrets.token_urlsafe(32)
                     await c.execute(
                         "INSERT INTO logins VALUES(?,?,?)",
-                        (t, r["id"], now().timestamp() + 43200),
+                        (t, r["id"], now().timestamp() + SESSION_SECONDS),
                     )
                     u = r
-                    cookie = f"vd={t}; HttpOnly; SameSite=Strict; Path=/" + (
-                        "; Secure" if self.secure else ""
-                    )
+                    cookie = self.session_cookie(t)
                     msg = "Logged in"
                 else:
                     msg = "Incorrect login"
@@ -832,6 +864,12 @@ class H(Handler):
                     (now().isoformat(), g("id").strip()),
                 )
                 msg = "If this is a member account, your request has been recorded. Contact the administrator. Administrators must use the local recovery utility."
+            elif a == "logout":
+                token = getattr(self, "session_token", None)
+                if token:
+                    await c.execute("DELETE FROM logins WHERE token=?", (token,))
+                u = None
+                cookie = self.session_cookie(max_age=0)
             elif not u:
                 msg = "Please log in"
             elif a.startswith("notify_"):
@@ -888,12 +926,6 @@ class H(Handler):
                             + " is available in VDMS.",
                             now,
                         )
-            elif a == "logout":
-                k = SimpleCookie()
-                k.load(self.headers.get("Cookie", ""))
-                await c.execute("DELETE FROM logins WHERE token=?", (k["vd"].value,))
-                u = None
-                cookie = "vd=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict"
             elif a.startswith("v12_"):
                 from upgrade import action
 
@@ -911,6 +943,7 @@ class H(Handler):
                     )
                     await c.execute("DELETE FROM logins WHERE member=?", (u["id"],))
                     u = None
+                    cookie = self.session_cookie(max_age=0)
                     msg = "Password changed. Sign in again."
                 else:
                     msg = "Incorrect current password or new password too short"
