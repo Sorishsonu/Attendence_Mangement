@@ -1,9 +1,24 @@
 {
- "name":"attendence-mangement",
- "main":"src/worker.py",
- "compatibility_date":"2026-06-01",
- "compatibility_flags":["python_workers"],
- "workers_dev":true,
- "d1_databases":[{"binding":"DB","database_name":"vdms-database","database_id":"ee05ce3e-eda5-4439-ab55-28131a42bb04"}],
- "triggers":{"crons":["*/2 * * * *"]}
+  "name": "attendence-mangement",
+  "main": "src/worker.py",
+  "compatibility_date": "2026-06-01",
+  "compatibility_flags": [
+    "python_workers"
+  ],
+  "workers_dev": true,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "vdms-database",
+      "database_id": "ee05ce3e-eda5-4439-ab55-28131a42bb04"
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "*/2 * * * *"
+    ]
+  },
+  "observability": {
+    "enabled": true
+  }
 }
