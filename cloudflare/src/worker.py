@@ -3,6 +3,7 @@ from urllib.parse import urlsplit
 from backend import Database
 from app import H, now
 import json, asyncio, base64, re
+import phone_push
 from urllib.parse import parse_qs
 
 
@@ -18,6 +19,8 @@ class Default(WorkerEntrypoint):
         h.path = url.path + ("?" + url.query if url.query else "")
         h.headers = {"Cookie": request.headers.get("cookie") or ""}
         h.secure = url.scheme == "https"
+        if url.path in ("/push/key", "/push/subscribe", "/push/disable"):
+            return await phone_push.api(h, request, self.env, url.path)
         if request.method == "GET":
             return await h.do_GET()
         if request.method != "POST" or url.path not in ("/", "/parts"):
@@ -55,6 +58,9 @@ class Default(WorkerEntrypoint):
         h.body = await request.text()
         if len(h.body) > 3500000:
             return h.send("Too large", 413)
+        action = parse_qs(h.body).get("action", [""])[0]
+        if action in ("logout", "login"):
+            await phone_push.revoke(h.c, h.headers)
         return await h.do_POST()
 
     async def scheduled(self, controller, *args):
@@ -64,6 +70,10 @@ class Default(WorkerEntrypoint):
             "DELETE FROM upload_parts WHERE created<? AND NOT EXISTS(SELECT 1 FROM attachments WHERE data='parts:'||upload_parts.ticket)",
             (int(now().timestamp()) - 86400,),
         )
+        try:
+            await phone_push.deliver(c, self.env)
+        except Exception:
+            print("VDMS push scheduler failed; check migration and configuration")
         key = getattr(self.env, "RESEND_API_KEY", None)
         sender = getattr(self.env, "EMAIL_FROM", None)
         if not key or not sender:

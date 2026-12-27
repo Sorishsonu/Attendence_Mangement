@@ -224,7 +224,7 @@ class H(Handler):
                 designation,
             )
             if tab == "notifications":
-                b = await nt.render(c, u, panel, field, form, esc)
+                b = panel("Phone notifications", '<p>Receive a private, generic alert when VDMS has a new update.</p><button type="button" id="push-enable">Enable phone notifications</button> <button type="button" id="push-disable">Disable phone notifications</button><p id="push-status" role="status"></p>') + await nt.render(c, u, panel, field, form, esc)
             elif extra is not None:
                 b = extra
             elif tab == "statistics":
@@ -660,6 +660,9 @@ class H(Handler):
 
     async def do_GET(self):
         assets = {
+            "/sw.js": ("sw.js", "application/javascript"),
+            "/manifest.json": ("manifest.json", "application/manifest+json"),
+            "/static/push.js": ("push.js", "application/javascript"),
             "/static/profile.js": ("profile.js", "application/javascript"),
             "/static/style.css": ("style.css", "text/css"),
             "/static/clock.js": ("clock.js", "application/javascript"),
