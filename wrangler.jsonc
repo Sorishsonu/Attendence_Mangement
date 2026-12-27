@@ -1,5 +1,5 @@
 {
-  "name": "attendence.db",
+  "name": "attendence-mangement",
   "main": "worker.py",
   "compatibility_date": "2026-12-27",
   "compatibility_flags": [
